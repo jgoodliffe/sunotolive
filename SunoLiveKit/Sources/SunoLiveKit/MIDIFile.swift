@@ -55,6 +55,41 @@ public struct MIDITempoEvent: Equatable, Sendable {
     public var bpm: Double
 }
 
+/// Converts between a MIDI file's beat positions and real time, following every tempo change.
+public struct TempoMap: Equatable, Sendable {
+    /// Sorted by beat; the first entry is always at beat 0.
+    public private(set) var events: [MIDITempoEvent]
+
+    public init(_ events: [MIDITempoEvent]) {
+        var sorted = events.sorted { $0.beat < $1.beat }
+        if sorted.first.map({ $0.beat > 0 }) ?? true {
+            sorted.insert(MIDITempoEvent(beat: 0, bpm: sorted.first?.bpm ?? 120), at: 0)
+        }
+        self.events = sorted
+    }
+
+    public static func constant(_ bpm: Double) -> TempoMap { TempoMap([MIDITempoEvent(beat: 0, bpm: bpm)]) }
+
+    public var isConstant: Bool { Set(events.map { ($0.bpm * 100).rounded() }).count <= 1 }
+    public var bpmRange: ClosedRange<Double> { events.map(\.bpm).min()!...events.map(\.bpm).max()! }
+
+    public func seconds(atBeat beat: Double) -> Double {
+        var seconds = 0.0
+        for (index, event) in events.enumerated() {
+            let segmentEnd = index + 1 < events.count ? min(events[index + 1].beat, beat) : beat
+            guard segmentEnd > event.beat else { break }
+            seconds += (segmentEnd - event.beat) * 60 / event.bpm
+        }
+        return seconds
+    }
+
+    /// The single tempo that covers `beats` beats in the same time as this map does.
+    public func averageBPM(over beats: Double) -> Double {
+        let time = seconds(atBeat: beats)
+        return time > 0 ? beats / time * 60 : events[0].bpm
+    }
+}
+
 public enum MIDIParseError: Error, LocalizedError {
     case notMIDI
     case truncated
@@ -83,8 +118,14 @@ public struct MIDIFile: Sendable {
         tempos.min { $0.beat < $1.beat }?.bpm
     }
 
-    public var hasTempoChanges: Bool {
-        Set(tempos.map { ($0.bpm * 100).rounded() }).count > 1
+    public var hasTempoChanges: Bool { !tempoMap.isConstant }
+
+    /// MIDI's default is 120 BPM when a file has no tempo events.
+    public var tempoMap: TempoMap { tempos.isEmpty ? .constant(120) : TempoMap(tempos) }
+
+    /// Last beat that carries anything: a note end or a tempo change.
+    public var lastBeat: Double {
+        max(tracks.flatMap(\.notes).map(\.endBeat).max() ?? 0, tempos.map(\.beat).max() ?? 0)
     }
 
     public init(url: URL) throws {

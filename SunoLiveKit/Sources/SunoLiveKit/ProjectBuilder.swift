@@ -161,7 +161,7 @@ public enum ProjectBuilder {
                 let sound = resolveSound(for: part, options: options)
                 var plan = TrackPlan(
                     name: part.name, color: part.category.liveColorIndex,
-                    content: .midi(MIDIClipSource(name: part.name, notes: part.notes)), parent: parent
+                    content: .midi(MIDIClipSource(name: part.name, notes: part.notes(atBPM: options.bpm))), parent: parent
                 )
                 plan.devices = sound.devices
                 plan.volume = sound.volume

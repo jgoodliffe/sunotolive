@@ -12,8 +12,11 @@ A macOS app that turns a Suno export into a ready-to-open Ableton Live project. 
 
 ### SunoLiveKit
 
-- `SunoImporter`: unzips the dropped files and finds audio and MIDI. It names stems from Suno's `Song (Stem).wav` pattern, finds the mixdown, splits multi-track MIDI into separate parts, and reads the BPM from the MIDI tempo.
-- `MIDIFile`: reads Standard MIDI Files (format 0 and 1) and converts note times to beats.
+- `SunoImporter`: unzips the dropped files and finds audio and MIDI.
+  - Stem names come from Suno's `Song (Stem)` pattern or its numbered stem download (`0 Lead Vocals.mp3`). The mixdown is the file named after the song.
+  - Each Suno MIDI file (`Song (Bass).mid`) is one stem. Suno splits it into fragment tracks labelled with arbitrary GM instruments; these are merged into one part. Drum-channel hits in a pitched stem (or pitched notes in a drum stem) become a second part, such as "Bass (drum hits)".
+  - Suno's MIDI has a tempo map that follows the performance (for example 135.8–139.6 BPM). The project BPM is its average, and notes are placed by real time so they stay lined up with the audio, which plays at its original speed.
+- `MIDIFile`: reads Standard MIDI Files (format 0 and 1), converts note times to beats and builds a `TempoMap`.
 - `LiveSet` / `LiveSetBuilder`: reads and writes `.als` files, which are gzip-compressed XML.
   - New tracks are copies of tracks already in a base set, emptied and then filled. This keeps every element Live expects.
   - The builder gives the copies fresh internal IDs and sets the tempo and time signature.
@@ -49,13 +52,18 @@ To test against one of your own sets:
 cd SunoLiveKit && SUNOLIVE_TEMPLATE="/path/to/Set.als" swift test --filter testBuildsWithUserTemplate
 ```
 
+To import and build a real Suno export (paths separated by `:`; the project goes to `SUNOLIVE_OUTPUT` or a temp folder):
+
+```bash
+cd SunoLiveKit && SUNOLIVE_INPUTS="/path/Song.wav:/path/Song Audio Stems:/path/Song MIDI" swift test --filter testBuildsRealExport
+```
+
 The end-to-end tests need Ableton Live installed in `/Applications` and are skipped without it.
 
 ## Known gaps / next steps
 
 - **Checked in Live 12.1 (built from Live's default set):** a generated set opens and its audio clips play. Live's `Log.txt` can still log "The file … could not be opened" for each sample; that happens with ordinary sets too and doesn't mean the clips are offline.
-
-- **Not yet tested against a real Suno download.** File-name and MIDI-layout rules are based on the demo video and common Suno naming. Check them with your own export.
+- **Tested against one real Suno download** ("Rising Light": WAV mixdown, numbered MP3 stems, per-stem MIDI). Other exports may name things differently. Try one with `SUNOLIVE_INPUTS` (see Develop).
 - **Template effects reach MIDI tracks only.** Audio stems don't get effects from template audio tracks yet.
-- **Tempo changes are ignored.** Only the first MIDI tempo is used; a warning appears in the log.
+- **Notes are off Live's grid.** Because Suno's tempo drifts, notes keep their real timing at the average BPM rather than being quantised. A tempo-automated set that follows Suno's map would put them on the grid; it isn't built yet.
 - **Version mixing.** Group tracks and Core Library presets come from the installed Live (12). If your template was saved in a newer Live (13), those pieces are older-format XML inside a newer set. Live normally upgrades this, but check it.

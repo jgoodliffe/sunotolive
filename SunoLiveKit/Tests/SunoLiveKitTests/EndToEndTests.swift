@@ -24,9 +24,9 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(suno.stems.count, 3)
         XCTAssertEqual(suno.mixdown?.name, "Empty Arcade")
         XCTAssertTrue(suno.stems[0].isMixdown, "mixdown sorts first")
-        XCTAssertEqual(Set(suno.midiParts.map(\.name)), [
-            "Lead Vocal", "Drum Kit", "Synth Pad (Lead 2 (sawtooth))", "Synth Pad (Synth Strings 1)",
-        ])
+        // Each Suno MIDI file is one stem, so the two-track "Pads" file is a single part.
+        XCTAssertEqual(Set(suno.midiParts.map(\.name)), ["Lead Vocal", "Drum Kit", "Pads"])
+        XCTAssertEqual(suno.midiParts.first { $0.name == "Pads" }?.notes.count, 2)
         XCTAssertTrue(try XCTUnwrap(suno.midiParts.first { $0.name == "Drum Kit" }).isDrums)
     }
 
@@ -48,7 +48,7 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(names.first, "Audio")
         XCTAssertTrue(names.contains("MIDI"))
         XCTAssertEqual(set.regularTracks.filter { $0.name == "AudioTrack" }.count, 3)
-        XCTAssertEqual(set.regularTracks.filter { $0.name == "MidiTrack" }.count, 4)
+        XCTAssertEqual(set.regularTracks.filter { $0.name == "MidiTrack" }.count, 3)
         XCTAssertEqual(set.regularTracks.filter { $0.name == "GroupTrack" }.count, 2)
 
         XCTAssertEqual(set.mainTrack?.at("DeviceChain/Mixer/Tempo/Manual")?.liveValue, "104")
@@ -85,6 +85,45 @@ final class EndToEndTests: XCTestCase {
         options.ableton = ableton
         options.template = template
 
+        var log: [String] = []
+        let result = try ProjectBuilder.build(suno, options: options) { log.append($0) }
+        print(log.joined(separator: "\n"))
+        print("Built:", result.setURL.path)
+        try assertStructurallyValid(LiveSet(url: result.setURL))
+    }
+
+    /// Optional: run with SUNOLIVE_INPUTS="/path/a:/path/b" (colon-separated) to import and build a real Suno export.
+    /// Set SUNOLIVE_OUTPUT to keep the built project somewhere other than a temp folder.
+    func testBuildsRealExport() throws {
+        guard let list = ProcessInfo.processInfo.environment["SUNOLIVE_INPUTS"] else {
+            throw XCTSkip("Set SUNOLIVE_INPUTS to try a real Suno export")
+        }
+        let inputs = list.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        let suno = try SunoImporter.load(inputs, workDirectory: root.appendingPathComponent("work"))
+        print("Song:", suno.songName ?? "-", "| BPM:", suno.detectedBPM ?? 0, suno.bpmSource ?? "", "| sig:", suno.timeSignature.map { "\($0.numerator)/\($0.denominator)" } ?? "-")
+        for stem in suno.stems {
+            print(String(format: "  audio %@%@ [%@] %.2fs", stem.isMixdown ? "(mixdown) " : "", stem.name, stem.category.displayName, stem.durationSeconds))
+        }
+        for part in suno.midiParts {
+            print(String(format: "  midi  %@ [%@] %d notes, %.1f beats, first at %.2f", part.name, part.category.displayName, part.notes.count, part.lengthBeats, part.notes.first?.startBeat ?? 0))
+        }
+        suno.warnings.forEach { print("  warning:", $0) }
+        if ProcessInfo.processInfo.environment["SUNOLIVE_DUMP_MIDI"] != nil {
+            for url in try SunoImporter.collectFiles(inputs, workDirectory: root) where url.pathExtension == "mid" {
+                let midi = try MIDIFile(url: url)
+                let bpms = midi.tempos.map(\.bpm)
+                print(url.lastPathComponent, "format", midi.format, "tpq", midi.ticksPerQuarter, "tempos", midi.tempos.count,
+                      String(format: "bpm %.2f…%.2f last beat %.1f", bpms.min() ?? 0, bpms.max() ?? 0, midi.tempos.last?.beat ?? 0))
+                for (i, t) in midi.tracks.enumerated() {
+                    let keys = Set(t.notes.map(\.key)).sorted()
+                    print("   #\(i) name=\(t.name ?? "-") inst=\(t.instrumentName ?? "-") prog=\(t.program.map(String.init) ?? "-") ch=\(t.channels.sorted()) notes=\(t.notes.count) keys=\(keys.prefix(12))\(keys.count > 12 ? "…" : "") first=\(t.notes.first?.startBeat ?? -1)")
+                }
+            }
+        }
+
+        let output = ProcessInfo.processInfo.environment["SUNOLIVE_OUTPUT"].map { URL(fileURLWithPath: $0) } ?? root!
+        var options = BuildOptions(songName: suno.songName ?? "Real Export", bpm: suno.detectedBPM ?? 120, saveFolder: output)
+        options.ableton = ableton
         var log: [String] = []
         let result = try ProjectBuilder.build(suno, options: options) { log.append($0) }
         print(log.joined(separator: "\n"))

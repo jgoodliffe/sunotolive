@@ -18,12 +18,29 @@ public struct MIDIPart: Identifiable, Sendable {
     public let id: UUID
     public var sourceURL: URL
     public var name: String
+    /// Positions in the source file's beats; use `notes(atBPM:)` for the project's grid.
     public var notes: [MIDINote]
     public var program: Int?
     public var isDrums: Bool
     public var category: InstrumentCategory
+    public var tempoMap: TempoMap = .constant(120)
+    /// For an extra part split off a Suno stem ("Bass (drum hits)"), the stem's category, so it sorts next to it.
+    public var stemCategory: InstrumentCategory?
 
     public var lengthBeats: Double { notes.map(\.endBeat).max() ?? 0 }
+
+    /// Notes re-timed for a project at a constant `bpm`, keeping each note at the same moment in real
+    /// time. The audio stems play at their original speed, so this keeps MIDI and audio lined up even
+    /// when Suno's tempo map drifts.
+    public func notes(atBPM bpm: Double) -> [MIDINote] {
+        let scale = bpm / 60
+        return notes.map { note in
+            let start = tempoMap.seconds(atBeat: note.startBeat) * scale
+            let end = tempoMap.seconds(atBeat: note.endBeat) * scale
+            return MIDINote(key: note.key, velocity: note.velocity, startBeat: start,
+                            durationBeats: max(end - start, 1.0 / 64), channel: note.channel)
+        }
+    }
 }
 
 public struct SunoImport: Sendable {
@@ -98,12 +115,20 @@ public enum SunoImporter {
         for url in files where midiExtensions.contains(url.pathExtension.lowercased()) {
             do {
                 let midi = try MIDIFile(url: url)
-                if result.detectedBPM == nil, let bpm = midi.initialBPM {
-                    result.detectedBPM = (bpm * 100).rounded() / 100
-                    result.bpmSource = "MIDI tempo"
-                }
-                if midi.hasTempoChanges {
-                    result.warnings.append("\(url.lastPathComponent) has tempo changes; only the first tempo is used.")
+                if result.detectedBPM == nil, !midi.tempos.isEmpty {
+                    let map = midi.tempoMap
+                    if map.isConstant {
+                        result.detectedBPM = roundedBPM(map.events[0].bpm)
+                        result.bpmSource = "MIDI tempo"
+                    } else {
+                        let average = roundedBPM(map.averageBPM(over: midi.lastBeat))
+                        result.detectedBPM = average
+                        result.bpmSource = "MIDI tempo map (average)"
+                        result.warnings.append(String(
+                            format: "The MIDI tempo drifts between %.1f and %.1f BPM. Notes are placed by time, so they line up with the audio at %@ BPM, but won't sit exactly on Live's grid.",
+                            map.bpmRange.lowerBound, map.bpmRange.upperBound, LiveNumber.format(average)
+                        ))
+                    }
                 }
                 if result.timeSignature == nil { result.timeSignature = midi.timeSignature }
                 parts.append(contentsOf: midiParts(from: midi, url: url, songName: song))
@@ -113,7 +138,8 @@ public enum SunoImporter {
         }
         disambiguateNames(&parts)
         result.midiParts = parts.sorted { lhs, rhs in
-            if lhs.category != rhs.category { return lhs.category.sortOrder < rhs.category.sortOrder }
+            let (left, right) = (lhs.stemCategory ?? lhs.category, rhs.stemCategory ?? rhs.category)
+            if left != right { return left.sortOrder < right.sortOrder }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
 
@@ -194,6 +220,11 @@ public enum SunoImporter {
                 .trimmingCharacters(in: CharacterSet(charactersIn: " -_–—.").union(.whitespaces))
             if !rest.isEmpty { return (tidy(rest), true) }
         }
+        // Suno's stem download numbers its files: "0 Lead Vocals", "3 Bass". Only 1–2 digits, so "808 Bass" stays.
+        if let range = trimmed.range(of: #"^\d{1,2}[\s._\-]+(?=\D)"#, options: .regularExpression) {
+            let rest = trimmed[range.upperBound...]
+            if !rest.isEmpty { return (tidy(rest), true) }
+        }
         return (tidy(trimmed), false)
     }
 
@@ -250,6 +281,79 @@ public enum SunoImporter {
     // MARK: - MIDI
 
     private static func midiParts(from midi: MIDIFile, url: URL, songName: String?) -> [MIDIPart] {
+        let base = url.deletingPathExtension().lastPathComponent
+        let fromFile = partName(fromFilename: base, songName: songName)
+        var parts = fromFile.tagged
+            ? stemParts(from: midi, url: url, name: fromFile.name)
+            : instrumentParts(from: midi, url: url, songName: songName, fileName: fromFile.name)
+        for index in parts.indices {
+            parts[index].notes = removeOverlaps(parts[index].notes)
+            parts[index].tempoMap = midi.tempoMap
+        }
+        return parts.filter { !$0.notes.isEmpty }
+    }
+
+    /// A file named after one stem (Suno's `Song (Bass).mid`) is one part, however many tracks it holds:
+    /// Suno splits each stem's transcription into fragments labelled with arbitrary GM instruments.
+    /// Drum-channel hits inside a pitched stem (or pitched notes inside a drum stem) become a second part,
+    /// so they don't play through the wrong instrument.
+    private static func stemParts(from midi: MIDIFile, url: URL, name: String) -> [MIDIPart] {
+        let all = midi.tracks.flatMap(\.notes)
+        let drumNotes = all.filter { $0.channel == 9 }
+        let pitchedNotes = all.filter { $0.channel != 9 }
+        let stemCategory = InstrumentCategory.classify(name)
+        let isDrumStem = stemCategory == .drums || stemCategory == .percussion
+        let pitchedProgram = mostCommonProgram(in: midi.tracks.filter { $0.notes.contains { $0.channel != 9 } })
+
+        func part(_ notes: [MIDINote], drums: Bool, primary: Bool) -> MIDIPart {
+            let partName = primary ? name : "\(name) (\(drums ? "drum hits" : "pitched"))"
+            let category: InstrumentCategory = primary
+                ? InstrumentCategory.classify(name, isDrumChannel: drums, gmProgram: drums ? nil : pitchedProgram)
+                : (drums ? .drums : pitchedProgram.map(InstrumentCategory.fromGMProgram) ?? .synth)
+            var part = MIDIPart(id: UUID(), sourceURL: url, name: partName, notes: notes,
+                                program: drums ? nil : pitchedProgram, isDrums: drums, category: category)
+            part.stemCategory = primary ? nil : stemCategory
+            return part
+        }
+
+        switch (drumNotes.isEmpty, pitchedNotes.isEmpty) {
+        case (true, true): return []
+        case (false, true): return [part(drumNotes, drums: true, primary: true)]
+        case (true, false): return [part(pitchedNotes, drums: false, primary: true)]
+        case (false, false):
+            return isDrumStem
+                ? [part(drumNotes, drums: true, primary: true), part(pitchedNotes, drums: false, primary: false)]
+                : [part(pitchedNotes, drums: false, primary: true), part(drumNotes, drums: true, primary: false)]
+        }
+    }
+
+    private static func mostCommonProgram(in tracks: [MIDITrackData]) -> Int? {
+        let weighted = tracks.compactMap { track in track.program.map { ($0, track.notes.count) } }
+        return Dictionary(weighted, uniquingKeysWith: +).max { $0.value < $1.value }?.key
+    }
+
+    /// Live doesn't allow two notes of the same pitch to overlap in a clip. Merging Suno's fragments can
+    /// produce that, so exact duplicates are dropped and an earlier note is cut where the next one starts.
+    static func removeOverlaps(_ notes: [MIDINote]) -> [MIDINote] {
+        var result: [MIDINote] = []
+        for (_, group) in Dictionary(grouping: notes, by: \.key) {
+            let sorted = group.sorted { ($0.startBeat, -$0.durationBeats) < ($1.startBeat, -$1.durationBeats) }
+            var kept: [MIDINote] = []
+            for note in sorted {
+                if var last = kept.last, note.startBeat < last.endBeat {
+                    if note.startBeat - last.startBeat < 1e-6 { continue } // same onset: keep the longer one
+                    last.durationBeats = note.startBeat - last.startBeat
+                    kept[kept.count - 1] = last
+                }
+                kept.append(note)
+            }
+            result += kept
+        }
+        return result.sorted { ($0.startBeat, $0.key) < ($1.startBeat, $1.key) }
+    }
+
+    /// Any other MIDI file: one part per instrument track (format 0 files are split by channel).
+    private static func instrumentParts(from midi: MIDIFile, url: URL, songName: String?, fileName: String) -> [MIDIPart] {
         var noteTracks = midi.tracks.filter { !$0.notes.isEmpty }
 
         // A format-0 file carries every instrument on one track: split it by channel.
@@ -264,9 +368,6 @@ public enum SunoImporter {
             }
         }
 
-        let base = url.deletingPathExtension().lastPathComponent
-        let fromFile = partName(fromFilename: base, songName: songName)
-
         return noteTracks.enumerated().map { index, track in
             let trackName = track.name.flatMap { name -> String? in
                 let lowered = name.lowercased()
@@ -275,11 +376,11 @@ public enum SunoImporter {
             }
             let name: String
             if noteTracks.count == 1 {
-                name = fromFile.tagged ? fromFile.name : (trackName ?? track.instrumentName ?? fromFile.name)
+                name = trackName ?? track.instrumentName ?? fileName
             } else {
                 name = trackName ?? track.instrumentName
                     ?? track.program.flatMap(GeneralMIDI.programName)
-                    ?? "\(fromFile.name) \(index + 1)"
+                    ?? "\(fileName) \(index + 1)"
             }
             let isDrums = track.usesDrumChannel
             return MIDIPart(
@@ -317,5 +418,13 @@ public enum SunoImporter {
             }
         }
         return nil
+    }
+}
+
+extension SunoImporter {
+    /// Two decimals, snapped to a whole number when it's within 0.05 of one.
+    static func roundedBPM(_ bpm: Double) -> Double {
+        let whole = bpm.rounded()
+        return abs(bpm - whole) < 0.05 ? whole : (bpm * 100).rounded() / 100
     }
 }

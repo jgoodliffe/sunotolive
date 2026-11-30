@@ -90,3 +90,55 @@ final class NamingTests: XCTestCase {
         XCTAssertEqual(TimeSignature.fourFour.abletonEnumValue, 201)
     }
 }
+
+final class SunoLayoutTests: XCTestCase {
+    func testNumberedStemNames() {
+        XCTAssertEqual(SunoImporter.partName(fromFilename: "0 Lead Vocals", songName: "Rising Light").name, "Lead Vocals")
+        XCTAssertTrue(SunoImporter.partName(fromFilename: "3 Bass", songName: nil).tagged)
+        XCTAssertEqual(SunoImporter.partName(fromFilename: "808 Bass", songName: nil).name, "808 Bass")
+    }
+
+    func testTempoMapTiming() {
+        // 2 beats at 120 (1 s), then 60 BPM: beat 3 is at 2 s.
+        let map = TempoMap([MIDITempoEvent(beat: 0, bpm: 120), MIDITempoEvent(beat: 2, bpm: 60)])
+        XCTAssertEqual(map.seconds(atBeat: 1), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(map.seconds(atBeat: 3), 2, accuracy: 1e-9)
+        XCTAssertEqual(map.averageBPM(over: 3), 90, accuracy: 1e-9)
+        XCTAssertEqual(SunoImporter.roundedBPM(136.97), 137)
+        XCTAssertEqual(SunoImporter.roundedBPM(136.81234), 136.81)
+    }
+
+    func testNotesFollowRealTimeAtProjectTempo() {
+        let map = TempoMap([MIDITempoEvent(beat: 0, bpm: 120), MIDITempoEvent(beat: 2, bpm: 60)])
+        let part = MIDIPart(id: UUID(), sourceURL: URL(fileURLWithPath: "/x.mid"), name: "x",
+                            notes: [MIDINote(key: 60, velocity: 100, startBeat: 3, durationBeats: 1)],
+                            program: nil, isDrums: false, category: .synth, tempoMap: map)
+        // Beat 3 is 2 s in; at 90 BPM that is beat 3, and its 1 s length is 1.5 beats.
+        let note = part.notes(atBPM: 90)[0]
+        XCTAssertEqual(note.startBeat, 3, accuracy: 1e-9)
+        XCTAssertEqual(note.durationBeats, 1.5, accuracy: 1e-9)
+    }
+
+    /// Mirrors Suno's layout: `Song (Bass).mid` holds a name-only track 0, then fragments with arbitrary
+    /// GM names, including drum-channel hits, and a drifting tempo map.
+    func testSunoStemFileBecomesOnePartPlusDrumHits() throws {
+        let dir = try TestFiles.temporaryDirectory()
+        var smf = SMFWriter()
+        smf.addTrack(SMFWriter.name("Rising Light (Bass)") + SMFWriter.tempo(136) + SMFWriter.meta(0x51, [0x06, 0xBB, 0x0C], delta: 960))
+        smf.addTrack(SMFWriter.name("Electric Bass (finger)") + SMFWriter.notes([(0, 480, 40, 100), (240, 480, 40, 90)], program: 33))
+        smf.addTrack(SMFWriter.name("Lead 2 (sawtooth)") + SMFWriter.notes([(960, 480, 43, 100)], channel: 1, program: 81))
+        smf.addTrack(SMFWriter.name("drums") + SMFWriter.notes([(0, 60, 42, 100)], channel: 9, program: 0))
+        try smf.data().write(to: dir.appendingPathComponent("Rising Light (Bass).mid"))
+
+        let suno = try SunoImporter.load([dir.appendingPathComponent("Rising Light (Bass).mid")], workDirectory: dir.appendingPathComponent("work"))
+        XCTAssertEqual(suno.midiParts.map(\.name).sorted(), ["Bass", "Bass (drum hits)"])
+        let bass = try XCTUnwrap(suno.midiParts.first { $0.name == "Bass" })
+        XCTAssertEqual(bass.category, .bass)
+        XCTAssertFalse(bass.isDrums)
+        // The two overlapping E2s are cut so they don't overlap.
+        XCTAssertEqual(bass.notes.map(\.startBeat), [0, 0.5, 2])
+        XCTAssertEqual(bass.notes[0].durationBeats, 0.5)
+        XCTAssertTrue(try XCTUnwrap(suno.midiParts.first { $0.name == "Bass (drum hits)" }).isDrums)
+        XCTAssertEqual(suno.bpmSource, "MIDI tempo map (average)")
+    }
+}
