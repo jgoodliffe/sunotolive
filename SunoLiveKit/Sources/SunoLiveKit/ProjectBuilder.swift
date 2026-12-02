@@ -67,6 +67,9 @@ public enum ProjectBuildError: Error, LocalizedError {
 
 /// Creates `<Song> Project/` with copied samples and a ready-to-open `<Song>.als`.
 public enum ProjectBuilder {
+    /// The folder that marks a folder as a Live project.
+    public static let projectInfoFolderName = "Ableton Project Info"
+
     public static let audioGroupColor = 16
     public static let midiGroupColor = 8
     public static let mixdownColor = 20
@@ -92,36 +95,45 @@ public enum ProjectBuilder {
             throw ProjectBuildError.projectExists(projectFolder.path)
         }
 
-        // Base set and fallback prototype sources.
+        // Base set, plus sets to copy track types from that the base doesn't have. Without a template these
+        // all share the Core Library presets' file format (see `AbletonInstall.buildSets()`).
         let base: LiveSet
-        var prototypeSources: [LiveSet] = []
+        var sourceURLs: [URL] = []
+        let installSets = options.ableton?.buildSets()
         if let template = options.template {
             base = try LiveSet(url: template.url) // fresh copy; the template object stays untouched
-        } else if let ableton = options.ableton {
-            base = try LiveSet(url: ableton.defaultLiveSet)
+            if let installSets { sourceURLs = [installSets.base] + installSets.prototypes }
+        } else if let installSets {
+            base = try LiveSet(url: installSets.base)
+            sourceURLs = installSets.prototypes
         } else {
             throw ProjectBuildError.noBaseSet
         }
-        if let ableton = options.ableton {
-            if options.template != nil, let fallback = try? LiveSet(url: ableton.defaultLiveSet) {
-                prototypeSources.append(fallback)
-            }
-            if options.useGroups, !base.tracks.contains(where: { $0.name == "GroupTrack" }) {
-                for url in ableton.groupTrackSources {
-                    if let source = try? LiveSet(url: url) {
-                        prototypeSources.append(source)
-                        break
-                    }
-                }
-            }
+        var needed: Set<String> = ["AudioTrack", "MidiTrack"]
+        if options.useGroups { needed.insert("GroupTrack") }
+        needed.subtract(base.tracks.compactMap(\.name))
+        var prototypeSources: [LiveSet] = []
+        for url in sourceURLs where !needed.isEmpty {
+            guard let source = try? LiveSet(url: url) else { continue }
+            let supplies = needed.intersection(source.tracks.compactMap(\.name))
+            guard !supplies.isEmpty else { continue }
+            prototypeSources.append(source)
+            needed.subtract(supplies)
         }
 
         let builder = LiveSetBuilder(base: base, prototypeSources: prototypeSources)
         if options.template != nil {
             if !options.copyReturns { builder.removeReturnTracks() }
             if !options.copyMainEffects { builder.clearMainDevices() }
+        } else {
+            builder.clearMainDevices() // Live's 8-track template has a Utility on the main track
         }
 
+        // Live only treats a folder as a project if it has an "Ableton Project Info" folder. Clips point
+        // at their samples relative to the project, so without it Live 13 can't find any of them: every clip
+        // shows "Sample Offline" and Log.txt says "The file … could not be opened".
+        try fileManager.createDirectory(at: projectFolder.appendingPathComponent(Self.projectInfoFolderName, isDirectory: true),
+                                        withIntermediateDirectories: true)
         let samplesFolder = projectFolder.appendingPathComponent("Samples/Imported", isDirectory: true)
         try fileManager.createDirectory(at: samplesFolder, withIntermediateDirectories: true)
 

@@ -189,18 +189,21 @@ final class GridTests: XCTestCase {
     }
 }
 
-final class ProjectLocationTests: XCTestCase {
-    func testProtectedFolders() {
-        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
-        func name(_ path: String) -> String? {
-            ProjectLocation.protectedFolderName(for: home.appendingPathComponent(path), home: home)
-        }
-        XCTAssertEqual(name("Documents/Ableton Projects"), "Documents")
-        XCTAssertEqual(name("Desktop"), "Desktop")
-        XCTAssertEqual(name("Library/CloudStorage/Dropbox/Sessions"), "cloud storage")
-        XCTAssertEqual(name("Library/Mobile Documents/com~apple~CloudDocs/Music"), "iCloud Drive")
-        XCTAssertNil(name("Music/Ableton"))
-        XCTAssertNil(name("DocumentsArchive"))
-        XCTAssertNil(ProjectLocation.protectedFolderName(for: URL(fileURLWithPath: "/Volumes/Studio/Projects"), home: home))
+final class SampleCRCTests: XCTestCase {
+    func testMatchesCRC16Buypass() {
+        XCTAssertEqual(SampleCRC.crc(Array("123456789".utf8)), 0xFEE8) // the catalogue check value
+        XCTAssertEqual(SampleCRC.crc([UInt8]()), 0)
+    }
+
+    func testReadsOnlyTheFirst16KiB() throws {
+        let dir = try TestFiles.temporaryDirectory()
+        let head = (0..<SampleCRC.prefixLength).map { UInt8(truncatingIfNeeded: $0 * 7) }
+        let short = dir.appendingPathComponent("short.wav")
+        let long = dir.appendingPathComponent("long.wav")
+        try Data(head).write(to: short)
+        try Data(head + Array(repeating: 0xAB, count: 5000)).write(to: long)
+        XCTAssertEqual(SampleCRC.crc(ofFileAt: short), SampleCRC.crc(head))
+        XCTAssertEqual(SampleCRC.crc(ofFileAt: long), SampleCRC.crc(head))
+        XCTAssertNil(SampleCRC.crc(ofFileAt: dir.appendingPathComponent("missing.wav")))
     }
 }

@@ -15,6 +15,60 @@ final class EndToEndTests: XCTestCase {
         root = try TestFiles.temporaryDirectory()
     }
 
+    func testEveryInstallBuildsInItsPresetFormat() throws {
+        for install in AbletonInstall.installed() {
+            let format = try XCTUnwrap(install.presetFormat, install.displayName)
+            let sets = install.buildSets()
+            XCTAssertEqual(LiveFileFormat.minorVersion(of: sets.base), format, install.displayName)
+            let kinds = try ([sets.base] + sets.prototypes).flatMap { try LiveSet(url: $0).tracks.compactMap(\.name) }
+            for kind in ["AudioTrack", "MidiTrack", "GroupTrack"] {
+                XCTAssertTrue(kinds.contains(kind), "\(install.displayName) has no \(kind) to copy")
+            }
+            print(install.displayName, format, sets.base.lastPathComponent, sets.prototypes.map(\.lastPathComponent))
+        }
+    }
+
+    /// A rack preset keeps its chains outside the rack device. Loading one has to rebuild them, or the
+    /// track gets an empty rack that makes no sound.
+    func testRackPresetsLoadWithTheirChains() throws {
+        // Child order of each chain element in sets Live 12 and 13 save.
+        let common = ["LomId", "Name", "IsSelected", "DeviceChain", "BranchSelectorRange", "IsSoloed", "SessionViewBranchWidth",
+                      "IsHighlightedInSessionView", "SourceContext", "Color", "AutoColored", "AutoColorScheme",
+                      "SoloActivatedInSessionMixer", "DevicesListWrapper"]
+        let expected: [String: [String]] = [
+            "InstrumentBranch": common + ["MixerDevice", "ZoneSettings"],
+            "DrumBranch": common + ["MixerDevice", "BranchInfo"],
+            "AudioEffectBranch": common + ["MixerDevice"],
+            "ReturnBranch": common + ["MixerDevice"],
+            "MidiEffectBranch": common + ["ZoneSettings", "MixerDevice"],
+        ]
+        for install in AbletonInstall.installed() {
+            var checked = Set<URL>()
+            for category in InstrumentCategory.allCases {
+                for preset in install.presets(for: category).prefix(3) where checked.insert(preset).inserted {
+                    let device = try LivePreset.loadDevice(from: preset)
+                    let label = "\(install.name): \(preset.lastPathComponent)"
+                    if device.name?.hasSuffix("GroupDevice") == true {
+                        XCTAssertFalse(device.firstChild("Branches")?.childElements().isEmpty ?? true, "\(label) has no chains")
+                    }
+                    var sounds = 0
+                    device.forEachDescendant { element in
+                        guard let name = element.name else { return }
+                        if let order = expected[name] {
+                            XCTAssertEqual(element.childElements().compactMap(\.name), order, "\(label): \(name)")
+                        }
+                        if ["OriginalSimpler", "MultiSampler", "DrumSampler", "Operator", "UltraAnalog", "InstrumentVector",
+                            "Drift", "InstrumentMeld", "Collision", "LoungeLizard", "StringStudio", "Tension"].contains(name) {
+                            sounds += 1
+                        }
+                    }
+                    XCTAssertGreaterThan(sounds, 0, "\(label) has no instrument inside")
+                }
+            }
+            XCTAssertFalse(checked.isEmpty, install.displayName)
+        }
+    }
+
     func testImportFindsStemsMixdownAndMIDI() throws {
         let inputs = try TestFiles.makeSunoExport(in: root)
         let suno = try SunoImporter.load(inputs, workDirectory: root.appendingPathComponent("work"))
@@ -53,11 +107,26 @@ final class EndToEndTests: XCTestCase {
 
         XCTAssertEqual(set.mainTrack?.at("DeviceChain/Mixer/Tempo/Manual")?.liveValue, "104")
 
+        // The set is saved in the same format as the Core Library racks pasted into it; otherwise Live
+        // upgrades the racks a second time and their instruments don't work.
+        let format = try XCTUnwrap(ableton.presetFormat)
+        XCTAssertEqual(set.root.attribute(forName: "MinorVersion")?.stringValue, format)
+        XCTAssertEqual(set.mainTrack?.at("DeviceChain/DeviceChain/Devices")?.childCount, 0)
+
         // Audio clip points at the copied sample and has the right length (4 s at 104 BPM ≈ 6.93 beats).
         let vocals = try XCTUnwrap(set.regularTracks.first { LiveSet.trackName($0) == "Vocals" })
         let clip = try XCTUnwrap(vocals.descendants(named: "AudioClip").first)
         let path = try XCTUnwrap(clip.at("SampleRef/FileRef/Path")?.liveValue)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        // Live resolves the project-relative sample paths only inside a folder it recognises as a project.
+        var isFolder: ObjCBool = false
+        let info = result.projectFolder.appendingPathComponent(ProjectBuilder.projectInfoFolderName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: info.path, isDirectory: &isFolder) && isFolder.boolValue,
+                      "without Ableton Project Info every clip opens offline in Live 13")
+        // Live shows the clip offline unless OriginalCrc matches the file.
+        let crc = try XCTUnwrap(clip.at("SampleRef/FileRef/OriginalCrc")?.liveValue)
+        XCTAssertEqual(crc, String(try XCTUnwrap(SampleCRC.crc(ofFileAt: URL(fileURLWithPath: path)))))
+        XCTAssertNotEqual(crc, "0")
         XCTAssertTrue(path.hasPrefix(result.projectFolder.path))
         XCTAssertEqual(Double(clip.at("CurrentEnd")?.liveValue ?? "") ?? 0, 4 * 104 / 60, accuracy: 0.001)
 
@@ -188,6 +257,14 @@ final class EndToEndTests: XCTestCase {
         XCTAssertTrue(duplicates.isEmpty, "duplicate pointee ids: \(duplicates.prefix(5))", file: file, line: line)
         let next = Int(set.liveSet.firstChild("NextPointeeId")?.liveValue ?? "") ?? 0
         XCTAssertGreaterThan(next, seen.keys.max() ?? 0, "NextPointeeId must exceed every id", file: file, line: line)
+
+        // 1b. Items in a list have distinct ids. Live refuses the whole set otherwise ("Non-unique list ids").
+        var lists: [String] = []
+        set.root.forEachDescendant { element in
+            let ids = element.childElements().compactMap { $0.attribute(forName: "Id")?.stringValue }
+            if ids.count != Set(ids).count { lists.append(element.name ?? "?") }
+        }
+        XCTAssertTrue(lists.isEmpty, "lists with repeated ids: \(Set(lists).sorted())", file: file, line: line)
 
         // 2. Track ids are unique, and group references point at real group tracks.
         let ids = set.tracks.compactMap { $0.intAttribute("Id") }
