@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a signed, notarized SunoLive.app and zips it for a GitHub release.
+# Builds a signed, notarized "Suno to Live.app" and zips it for a GitHub release.
 #
 #   scripts/release.sh 0.2.0            # build, sign, notarize, staple, zip
 #   scripts/release.sh 0.2.0 --publish  # ...and upload to GitHub release v0.2.0
@@ -22,7 +22,7 @@ fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/release"
-APP="$OUT/DerivedData/Build/Products/Release/SunoLive.app"
+APP="$OUT/DerivedData/Build/Products/Release/Suno to Live.app"
 ZIP="$OUT/SunoLive-$VERSION-macOS.zip"
 NOTARY_PROFILE="${NOTARY_PROFILE:-sunolive-notary}"
 TAG="v$VERSION"
@@ -60,7 +60,7 @@ xcodebuild -project "$ROOT/SunoLive.xcodeproj" -scheme SunoLive -configuration R
     ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS="--timestamp" CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
     build > "$OUT/xcodebuild.log" 2>&1 || { tail -30 "$OUT/xcodebuild.log"; echo "Build failed; full log: $OUT/xcodebuild.log" >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
-echo "Architectures: $(lipo -archs "$APP/Contents/MacOS/SunoLive")"
+echo "Architectures: $(lipo -archs "$APP/Contents/MacOS/Suno to Live")"
 
 step "Notarizing with profile \"$NOTARY_PROFILE\" (usually a few minutes)"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/notarize.zip"
@@ -81,8 +81,8 @@ ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 CHECK="$OUT/gatekeeper-check"
 mkdir -p "$CHECK"
 ditto -x -k "$ZIP" "$CHECK"
-xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$CHECK/SunoLive.app"
-spctl -a -t exec -vv "$CHECK/SunoLive.app"
+xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$CHECK/Suno to Live.app"
+spctl -a -t exec -vv "$CHECK/Suno to Live.app"
 rm -rf "$CHECK"
 
 SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"

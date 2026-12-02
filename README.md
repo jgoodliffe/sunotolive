@@ -66,7 +66,7 @@ The end-to-end tests need Ableton Live installed in `/Applications` and are skip
 
 ## Releasing
 
-`scripts/release.sh` builds a universal `SunoLive.app` and signs it with your Developer ID. It then notarizes it with Apple, staples the ticket, checks it the way Gatekeeper checks a download, and zips it to `build/release/SunoLive-<version>-macOS.zip`.
+`scripts/release.sh` builds a universal `Suno to Live.app` and signs it with your Developer ID. It then notarizes it with Apple, staples the ticket, checks it the way Gatekeeper checks a download, and zips it to `build/release/SunoLive-<version>-macOS.zip`.
 
 Before the first release, check the keychain has a "Developer ID Application" certificate. Then save notary credentials, using an [app-specific password](https://account.apple.com):
 
