@@ -216,7 +216,7 @@ public enum SunoImporter {
     /// Extracts a stem/part name from a file name such as `Empty Arcade (Vocals)` or `Empty Arcade - Drums`.
     /// `tagged` is false when nothing identifying could be split off (likely the full mixdown).
     public static func partName(fromFilename base: String, songName: String?) -> (name: String, tagged: Bool) {
-        let trimmed = base.trimmingCharacters(in: .whitespaces)
+        let trimmed = withoutCopySuffix(base)
         if let range = trimmed.range(of: #"\(([^()]+)\)\s*$"#, options: .regularExpression) {
             let inner = trimmed[range]
                 .trimmingCharacters(in: CharacterSet(charactersIn: "() ").union(.whitespaces))
@@ -240,8 +240,9 @@ public enum SunoImporter {
     public static func guessSongName(inputs: [URL]) -> String? {
         var candidates: [String] = []
         for url in inputs {
-            var base = url.deletingPathExtension().lastPathComponent
             let ext = url.pathExtension.lowercased()
+            let isFile = audioExtensions.contains(ext) || midiExtensions.contains(ext) || ext == "zip"
+            var base = withoutCopySuffix(isFile ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent)
             if audioExtensions.contains(ext) || midiExtensions.contains(ext),
                let paren = base.range(of: "(", options: .backwards) {
                 base = String(base[..<paren.lowerBound])
@@ -249,7 +250,7 @@ public enum SunoImporter {
             var cleaned = base
             while true {
                 let next = cleaned.replacingOccurrences(
-                    of: #"[\s_\-]*[\(\[]?(midi|stems?|audio|wavs?|multitracks?|tracks)[\)\]]?\s*$"#,
+                    of: #"[\s_\-]*[\(\[]?(midi|stems?|audio|wavs?|multitracks?|tracks|\d{2,3}(\.\d+)?\s*bpm)[\)\]]?\s*$"#,
                     with: "", options: [.regularExpression, .caseInsensitive]
                 )
                 if next == cleaned { break }
@@ -265,6 +266,20 @@ public enum SunoImporter {
         }?.key
     }
 
+    /// Drops the marker a browser or Finder adds to a second copy of a download: `Song (1)`, `Song MIDI (1)-1`,
+    /// `Song copy 2`. Without this, `Song (1).wav` reads as a stem called "1" instead of the mixdown.
+    public static func withoutCopySuffix(_ name: String) -> String {
+        var result = name.trimmingCharacters(in: .whitespaces)
+        while true {
+            let next = result.replacingOccurrences(
+                of: #"(\s*\(\d{1,2}\)(-\d{1,2})?|\s+copy(\s+\d{1,2})?)$"#,
+                with: "", options: [.regularExpression, .caseInsensitive]
+            ).trimmingCharacters(in: .whitespaces)
+            if next == result || next.isEmpty { return result }
+            result = next
+        }
+    }
+
     private static func tidy<S: StringProtocol>(_ text: S) -> String {
         text.replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -272,7 +287,7 @@ public enum SunoImporter {
     }
 
     private static func mixdownIndex(stems: [AudioStem], tagged: [Bool], songName: String?) -> Int? {
-        let lowered = stems.map { $0.url.deletingPathExtension().lastPathComponent.lowercased() }
+        let lowered = stems.map { withoutCopySuffix($0.url.deletingPathExtension().lastPathComponent).lowercased() }
         if let index = lowered.firstIndex(where: { name in
             ["mixdown", "full mix", "master", "fullmix"].contains { name.contains($0) }
         }) {

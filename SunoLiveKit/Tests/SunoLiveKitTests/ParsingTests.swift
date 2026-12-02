@@ -70,7 +70,26 @@ final class NamingTests: XCTestCase {
         XCTAssertFalse(mix.tagged)
     }
 
+    func testDuplicateDownloadSuffixes() {
+        XCTAssertEqual(SunoImporter.withoutCopySuffix("Mk27Apr-e1-tiny (1)"), "Mk27Apr-e1-tiny")
+        XCTAssertEqual(SunoImporter.withoutCopySuffix("Song MIDI (1)-1"), "Song MIDI")
+        XCTAssertEqual(SunoImporter.withoutCopySuffix("Song (Bass) (2)"), "Song (Bass)")
+        XCTAssertEqual(SunoImporter.withoutCopySuffix("Song copy 2"), "Song")
+        XCTAssertEqual(SunoImporter.withoutCopySuffix("Song (Bass)"), "Song (Bass)")
+        XCTAssertEqual(SunoImporter.withoutCopySuffix("365"), "365")
+
+        // A re-downloaded mixdown is still the mixdown, not a stem called "1".
+        let mix = SunoImporter.partName(fromFilename: "Night Drive (1)", songName: "Night Drive")
+        XCTAssertFalse(mix.tagged)
+        XCTAssertEqual(SunoImporter.partName(fromFilename: "Night Drive (Bass) (1)", songName: "Night Drive").name, "Bass")
+    }
+
     func testSongNameGuess() {
+        let downloads = ["Mk27Apr-e1-tiny (1).wav", "Mk27Apr-e1-tiny Stems (132BPM)", "Mk27Apr-e1-tiny MIDI (1)-1"]
+            .map { URL(fileURLWithPath: "/tmp/\($0)") }
+        XCTAssertEqual(SunoImporter.guessSongName(inputs: downloads), "Mk27Apr-e1-tiny")
+        XCTAssertEqual(SunoImporter.guessSongName(inputs: [URL(fileURLWithPath: "/tmp/Mk27Apr - Extended. Stems (132BPM).zip")]), "Mk27Apr - Extended")
+
         let urls = ["Empty Arcade.zip", "Empty Arcade MIDI.zip"].map { URL(fileURLWithPath: "/tmp/\($0)") }
         XCTAssertEqual(SunoImporter.guessSongName(inputs: urls), "Empty Arcade")
         let loose = ["Night Drive (Vocals).wav", "Night Drive (Bass).wav"].map { URL(fileURLWithPath: "/tmp/\($0)") }
@@ -167,5 +186,21 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(byKey[62]?.startBeat, 1.333)
         XCTAssertEqual(byKey[64]?.startBeat, 3)
         XCTAssertEqual(byKey[64]!.durationBeats, 0.0625, accuracy: 1e-9)
+    }
+}
+
+final class ProjectLocationTests: XCTestCase {
+    func testProtectedFolders() {
+        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        func name(_ path: String) -> String? {
+            ProjectLocation.protectedFolderName(for: home.appendingPathComponent(path), home: home)
+        }
+        XCTAssertEqual(name("Documents/Ableton Projects"), "Documents")
+        XCTAssertEqual(name("Desktop"), "Desktop")
+        XCTAssertEqual(name("Library/CloudStorage/Dropbox/Sessions"), "cloud storage")
+        XCTAssertEqual(name("Library/Mobile Documents/com~apple~CloudDocs/Music"), "iCloud Drive")
+        XCTAssertNil(name("Music/Ableton"))
+        XCTAssertNil(name("DocumentsArchive"))
+        XCTAssertNil(ProjectLocation.protectedFolderName(for: URL(fileURLWithPath: "/Volumes/Studio/Projects"), home: home))
     }
 }

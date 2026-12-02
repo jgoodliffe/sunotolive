@@ -38,6 +38,11 @@ struct SettingsPane: View {
                 .buttonStyle(.borderless)
                 .help(model.saveFolder.path)
             }
+            if let warning = model.saveFolderWarning {
+                Text(warning)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
 
             if model.installs.isEmpty && model.ableton == nil {
                 LabeledContent("Ableton Live") {
