@@ -72,6 +72,49 @@ final class EndToEndTests: XCTestCase {
         XCTAssertFalse(LiveDevices.devices(on: lead).isEmpty, "expected a Core Library preset on Lead Vocal")
     }
 
+    func testFollowsTempoMapWithAutomationAndWarpMarkers() throws {
+        let inputs = try TestFiles.makeSunoExport(in: root)
+        var suno = try SunoImporter.load(inputs, workDirectory: root.appendingPathComponent("work"))
+        // Pretend Suno's tempo drifts: 104 → 110 at beat 2 → 98 at beat 4.
+        let map = TempoMap([MIDITempoEvent(beat: 0, bpm: 104), MIDITempoEvent(beat: 2, bpm: 110), MIDITempoEvent(beat: 4, bpm: 98)])
+        suno.tempoMap = map
+        for index in suno.midiParts.indices { suno.midiParts[index].tempoMap = map }
+        var options = BuildOptions(songName: "Drift", bpm: 104, saveFolder: root)
+        options.ableton = ableton
+
+        let result = try ProjectBuilder.build(suno, options: options) { _ in }
+        let set = try LiveSet(url: result.setURL)
+        try assertStructurallyValid(set)
+
+        let main = try XCTUnwrap(set.mainTrack)
+        let tempoTarget = try XCTUnwrap(main.at("DeviceChain/Mixer/Tempo/AutomationTarget")?.attribute(forName: "Id")?.stringValue)
+        let envelope = try XCTUnwrap(main.at("AutomationEnvelopes/Envelopes")?.childElements("AutomationEnvelope")
+            .first { $0.at("EnvelopeTarget/PointeeId")?.liveValue == tempoTarget })
+        let events = try XCTUnwrap(envelope.at("Automation/Events")).childElements("FloatEvent")
+            .map { ($0.attribute(forName: "Time")!.stringValue!, $0.attribute(forName: "Value")!.stringValue!) }
+        XCTAssertEqual(events.map(\.0), ["-63072000", "2", "2", "4", "4"])
+        XCTAssertEqual(events.map(\.1), ["104", "104", "110", "110", "98"])
+        XCTAssertEqual(main.at("DeviceChain/Mixer/Tempo/Manual")?.liveValue, "104")
+
+        // The 4 s stems get a warp marker at each change, mapped through the tempo map.
+        let vocals = try XCTUnwrap(set.regularTracks.first { LiveSet.trackName($0) == "Vocals" })
+        let markers = try XCTUnwrap(vocals.descendants(named: "WarpMarkers").first).childElements("WarpMarker")
+        XCTAssertEqual(markers.compactMap { Double($0.attribute(forName: "BeatTime")!.stringValue!) }.prefix(3), [0, 2, 4])
+        let lastSec = Double(markers.last!.attribute(forName: "SecTime")!.stringValue!)!
+        let lastBeat = Double(markers.last!.attribute(forName: "BeatTime")!.stringValue!)!
+        XCTAssertEqual(lastSec, 4, accuracy: 1e-6)
+        XCTAssertEqual(lastBeat, map.beat(atSeconds: 4), accuracy: 1e-6)
+
+        // Constant tempo still writes a single tempo event.
+        options.songName = "Steady"
+        options.followTempoMap = false
+        let steady = try LiveSet(url: ProjectBuilder.build(suno, options: options) { _ in }.setURL)
+        let steadyMain = try XCTUnwrap(steady.mainTrack)
+        let steadyEvents = steadyMain.at("AutomationEnvelopes/Envelopes")?.childElements("AutomationEnvelope")
+            .first { $0.at("EnvelopeTarget/PointeeId")?.liveValue == tempoTarget }?.at("Automation/Events")?.childElements("FloatEvent")
+        XCTAssertEqual(steadyEvents?.count, 1)
+    }
+
     /// Optional: run with SUNOLIVE_TEMPLATE=/path/to/Your Set.als to try a real template.
     func testBuildsWithUserTemplate() throws {
         guard let path = ProcessInfo.processInfo.environment["SUNOLIVE_TEMPLATE"] else {

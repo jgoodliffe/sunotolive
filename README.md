@@ -15,7 +15,7 @@ A macOS app that turns a Suno export into a ready-to-open Ableton Live project. 
 - `SunoImporter`: unzips the dropped files and finds audio and MIDI.
   - Stem names come from Suno's `Song (Stem)` pattern or its numbered stem download (`0 Lead Vocals.mp3`). The mixdown is the file named after the song.
   - Each Suno MIDI file (`Song (Bass).mid`) is one stem. Suno splits it into fragment tracks labelled with arbitrary GM instruments; these are merged into one part. Drum-channel hits in a pitched stem (or pitched notes in a drum stem) become a second part, such as "Bass (drum hits)".
-  - Suno's MIDI has a tempo map that follows the performance (for example 135.8–139.6 BPM). The project BPM is its average, and notes are placed by real time so they stay lined up with the audio, which plays at its original speed.
+  - Suno's MIDI has a tempo map that follows the performance (for example 135.8–139.6 BPM). By default the project follows it (see "How a build works").
 - `MIDIFile`: reads Standard MIDI Files (format 0 and 1), converts note times to beats and builds a `TempoMap`.
 - `LiveSet` / `LiveSetBuilder`: reads and writes `.als` files, which are gzip-compressed XML.
   - New tracks are copies of tracks already in a base set, emptied and then filled. This keeps every element Live expects.
@@ -34,7 +34,11 @@ A macOS app that turns a Suno export into a ready-to-open Ableton Live project. 
      - the best-matching track in your template
      - a Core Library preset for the part's category
      - whatever you chose in "Pick sounds per track…"
-3. **Apply template options.** If a template is loaded, the checkboxes control what carries over: instruments, effects, return tracks with their sends, the master chain, and fader/pan levels.
+3. **Set the timing.**
+   - **Follow Suno's tempo map** (on by default when the MIDI has one): the map becomes stepped tempo automation on the main track, so Live's grid follows the song. Each audio clip gets a warp marker at every tempo change, so it still plays at its original speed. The MIDI keeps Suno's beat positions.
+   - **Constant tempo**: with the option off, or when there's no tempo map, the project runs at the BPM field. Notes are re-timed through real time so they stay with the audio, but they drift off the grid.
+   - **Snap MIDI** (on by default): notes within 1/64 of a 1/16 line move onto it; notes further away (triplets, swing, pushes) keep their timing. On "Rising Light" this puts 91% of notes exactly on the grid.
+4. **Apply template options.** If a template is loaded, the checkboxes control what carries over: instruments, effects, return tracks with their sends, the master chain, and fader/pan levels.
 
 ## Develop
 
@@ -83,5 +87,5 @@ Leave off `--publish` to build the zip without uploading. With `--publish`, the 
 - **Checked in Live 12.1 (built from Live's default set):** a generated set opens and its audio clips play. Live's `Log.txt` can still log "The file … could not be opened" for each sample; that happens with ordinary sets too and doesn't mean the clips are offline.
 - **Tested against one real Suno download** ("Rising Light": WAV mixdown, numbered MP3 stems, per-stem MIDI). Other exports may name things differently. Try one with `SUNOLIVE_INPUTS` (see Develop).
 - **Template effects reach MIDI tracks only.** Audio stems don't get effects from template audio tracks yet.
-- **Notes are off Live's grid.** Because Suno's tempo drifts, notes keep their real timing at the average BPM rather than being quantised. A tempo-automated set that follows Suno's map would put them on the grid; it isn't built yet.
+- **Tempo-map sets carry hundreds of tempo steps.** Following Suno's map means one automation step per tempo change (507 on "Rising Light"), and 1/16 snapping can't place notes Suno transcribed loosely, such as FX.
 - **Version mixing.** Group tracks and Core Library presets come from the installed Live (12). If your template was saved in a newer Live (13), those pieces are older-format XML inside a newer set. Live normally upgrades this, but check it.

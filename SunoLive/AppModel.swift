@@ -35,6 +35,10 @@ final class AppModel {
     var armMIDITracks = false
     var openInLiveWhenDone = false
 
+    // Timing
+    var followTempoMap = true
+    var snapMIDI = true
+
     var soundChoices: [UUID: SoundChoice] = [:]
     var isShowingSoundPicker = false
 
@@ -69,6 +73,14 @@ final class AppModel {
     var bpm: Double? {
         guard let value = Double(bpmText.replacingOccurrences(of: ",", with: ".")), (20...999).contains(value) else { return nil }
         return value
+    }
+
+    /// True when the import has a drifting tempo map and the project will follow it.
+    var followsTempoMap: Bool { followTempoMap && suno.tempoMap != nil }
+
+    var tempoMapDescription: String? {
+        guard let map = suno.tempoMap else { return nil }
+        return String(format: "%.1f–%.1f BPM, %d changes", map.bpmRange.lowerBound, map.bpmRange.upperBound, map.changes.count)
     }
 
     var canBuild: Bool { !suno.isEmpty && bpm != nil && !isBusy && (ableton != nil || template != nil) }
@@ -209,11 +221,15 @@ final class AppModel {
         options.muteMixdown = muteMixdown
         options.armMIDITracks = armMIDITracks
         options.soundChoices = soundChoices
+        options.followTempoMap = followTempoMap
+        options.snapMIDI = snapMIDI
 
         let suno = suno
         let openAfter = openInLiveWhenDone
         isBusy = true
-        append("Building \"\(songName)\" at \(Self.format(bpm)) BPM…")
+        append(followsTempoMap
+            ? "Building \"\(songName)\", following Suno's tempo map…"
+            : "Building \"\(songName)\" at \(Self.format(bpm)) BPM…")
 
         Task {
             let (result, lines) = await Task.detached(priority: .userInitiated) { () -> (Result<BuildResult, Error>, [String]) in

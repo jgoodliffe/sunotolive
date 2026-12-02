@@ -29,18 +29,20 @@ public struct MIDIPart: Identifiable, Sendable {
 
     public var lengthBeats: Double { notes.map(\.endBeat).max() ?? 0 }
 
-    /// Notes re-timed for a project at a constant `bpm`, keeping each note at the same moment in real
-    /// time. The audio stems play at their original speed, so this keeps MIDI and audio lined up even
-    /// when Suno's tempo map drifts.
-    public func notes(atBPM bpm: Double) -> [MIDINote] {
-        let scale = bpm / 60
+    /// Notes re-timed onto a project's grid, keeping each note at the same moment in real time. The audio
+    /// stems play at their original speed, so this keeps MIDI and audio lined up whether the project
+    /// runs at one constant tempo or follows Suno's tempo map.
+    public func notes(on grid: TempoMap) -> [MIDINote] {
+        if grid == tempoMap { return notes }
         return notes.map { note in
-            let start = tempoMap.seconds(atBeat: note.startBeat) * scale
-            let end = tempoMap.seconds(atBeat: note.endBeat) * scale
+            let start = grid.beat(atSeconds: tempoMap.seconds(atBeat: note.startBeat))
+            let end = grid.beat(atSeconds: tempoMap.seconds(atBeat: note.endBeat))
             return MIDINote(key: note.key, velocity: note.velocity, startBeat: start,
                             durationBeats: max(end - start, 1.0 / 64), channel: note.channel)
         }
     }
+
+    public func notes(atBPM bpm: Double) -> [MIDINote] { notes(on: .constant(bpm)) }
 }
 
 public struct SunoImport: Sendable {
@@ -50,6 +52,8 @@ public struct SunoImport: Sendable {
     /// Where the BPM came from, for display ("MIDI tempo", "file name").
     public var bpmSource: String?
     public var timeSignature: TimeSignature?
+    /// Suno's tempo map when it isn't constant: the project can follow it with tempo automation.
+    public var tempoMap: TempoMap?
     public var songName: String?
     public var warnings: [String] = []
 
@@ -124,8 +128,9 @@ public enum SunoImporter {
                         let average = roundedBPM(map.averageBPM(over: midi.lastBeat))
                         result.detectedBPM = average
                         result.bpmSource = "MIDI tempo map (average)"
+                        result.tempoMap = map
                         result.warnings.append(String(
-                            format: "The MIDI tempo drifts between %.1f and %.1f BPM. Notes are placed by time, so they line up with the audio at %@ BPM, but won't sit exactly on Live's grid.",
+                            format: "The MIDI tempo drifts between %.1f and %.1f BPM (average %@). Following Suno's tempo map puts the notes on Live's grid; a constant tempo keeps them in time with the audio but off the grid.",
                             map.bpmRange.lowerBound, map.bpmRange.upperBound, LiveNumber.format(average)
                         ))
                     }
@@ -137,6 +142,9 @@ public enum SunoImporter {
             }
         }
         disambiguateNames(&parts)
+        if let map = result.tempoMap, parts.contains(where: { $0.tempoMap != map }) {
+            result.warnings.append("Not every MIDI file has the same tempo map. The project follows the first one; the others are re-timed onto it.")
+        }
         result.midiParts = parts.sorted { lhs, rhs in
             let (left, right) = (lhs.stemCategory ?? lhs.category, rhs.stemCategory ?? rhs.category)
             if left != right { return left.sortOrder < right.sortOrder }

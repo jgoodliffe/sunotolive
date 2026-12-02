@@ -82,6 +82,12 @@ public final class LiveSetBuilder {
     }
 
     public func build(_ plans: [TrackPlan], bpm: Double, timeSignature: TimeSignature = .fourFour) throws {
+        try build(plans, tempo: .constant(bpm), timeSignature: timeSignature)
+    }
+
+    /// Builds the tracks. A tempo map with changes becomes tempo automation, and audio clips get warp
+    /// markers that follow it, so they keep playing at their original speed.
+    public func build(_ plans: [TrackPlan], tempo: TempoMap, timeSignature: TimeSignature = .fourFour) throws {
         guard let tracksElement = set.tracksElement else { throw LiveSetError.missingElement("Tracks") }
         let returnCount = set.returnTracks.count
         let sceneCount = set.liveSet.firstChild("Scenes")?.childElements().count ?? 0
@@ -138,7 +144,7 @@ public final class LiveSetBuilder {
             case .group:
                 break
             case .audio(let source):
-                let clip = try XMLElement(xmlString: Self.audioClipXML(source, bpm: bpm, timeSignature: timeSignature, color: plan.color))
+                let clip = try XMLElement(xmlString: Self.audioClipXML(source, tempo: tempo, timeSignature: timeSignature, color: plan.color))
                 guard let events = track.at("DeviceChain/MainSequencer/Sample/ArrangerAutomation/Events") else {
                     throw LiveSetError.missingElement("AudioTrack/…/Sample/ArrangerAutomation/Events")
                 }
@@ -161,7 +167,7 @@ public final class LiveSetBuilder {
         }
 
         set.liveSet.firstChild("NextPointeeId")?.setLiveValue(String(max(pointees.next, set.maxPointeeId())))
-        setTempo(bpm)
+        setTempo(tempo)
         setTimeSignature(timeSignature)
         set.liveSet.at("Locators/Locators")?.removeAllChildren()
     }
@@ -244,12 +250,43 @@ public final class LiveSetBuilder {
 
     // MARK: - Tempo & time signature
 
-    private func setTempo(_ bpm: Double) {
+    private func setTempo(_ map: TempoMap) {
         guard let main = set.mainTrack, let tempo = main.at("DeviceChain/Mixer/Tempo") else { return }
-        let value = LiveNumber.format(bpm)
-        tempo.firstChild("Manual")?.setLiveValue(value)
-        if let target = tempo.firstChild("AutomationTarget")?.attribute(forName: "Id")?.stringValue {
-            flattenEnvelope(on: main, pointee: target, to: value)
+        let changes = map.changes
+        tempo.firstChild("Manual")?.setLiveValue(LiveNumber.format(changes[0].bpm))
+        guard let target = tempo.firstChild("AutomationTarget")?.attribute(forName: "Id")?.stringValue else { return }
+        // Each change is a vertical step: the old tempo and the new one at the same beat.
+        var events: [(time: Double, value: Double)] = [(Self.automationStart, changes[0].bpm)]
+        for (previous, next) in zip(changes, changes.dropFirst()) {
+            events.append((next.beat, previous.bpm))
+            events.append((next.beat, next.bpm))
+        }
+        writeEnvelope(on: main, pointee: target, events: events)
+    }
+
+    /// Live's "before the song starts" time for an envelope's initial value.
+    static let automationStart = -63072000.0
+
+    /// Replaces a parameter's automation with `events` (FloatEvents), adding the envelope if there is none.
+    private func writeEnvelope(on track: XMLElement, pointee: String, events: [(time: Double, value: Double)]) {
+        guard let envelopes = track.at("AutomationEnvelopes/Envelopes") else { return }
+        var envelope = envelopes.childElements("AutomationEnvelope").first { $0.at("EnvelopeTarget/PointeeId")?.liveValue == pointee }
+        if envelope == nil {
+            let id = envelopes.childElements("AutomationEnvelope").compactMap { $0.intAttribute("Id") }.max().map { $0 + 1 } ?? 0
+            let created = try? XMLElement(xmlString: """
+            <AutomationEnvelope Id="\(id)"><EnvelopeTarget><PointeeId Value="\(pointee)" /></EnvelopeTarget><Automation><Events /><AutomationTransformViewState><IsTransformPending Value="false" /><TimeAndValueTransforms /></AutomationTransformViewState></Automation></AutomationEnvelope>
+            """)
+            if let created { envelopes.addChild(created) }
+            envelope = created
+        }
+        guard let list = envelope?.at("Automation/Events") else { return }
+        list.removeAllChildren()
+        for (index, event) in events.enumerated() {
+            let element = XMLElement(name: "FloatEvent")
+            element.setAttribute("Id", String(index))
+            element.setAttribute("Time", LiveNumber.format(event.time))
+            element.setAttribute("Value", LiveNumber.format(event.value))
+            list.addChild(element)
         }
     }
 
@@ -275,9 +312,21 @@ public final class LiveSetBuilder {
 
     // MARK: - Clip XML
 
-    static func audioClipXML(_ source: AudioClipSource, bpm: Double, timeSignature: TimeSignature, color: Int) -> String {
+    static func audioClipXML(_ source: AudioClipSource, tempo: TempoMap, timeSignature: TimeSignature, color: Int) -> String {
         let seconds = source.sampleRate > 0 ? Double(source.frameCount) / source.sampleRate : 0
-        let beats = LiveNumber.format(seconds * bpm / 60)
+        let beats = LiveNumber.format(tempo.beat(atSeconds: seconds))
+        // A warp marker at every tempo change inside the clip, so the audio plays at its original speed
+        // while the project tempo follows the map.
+        var markers: [(sec: Double, beat: Double)] = [(0, 0)]
+        for change in tempo.changes where change.beat > 0 {
+            let time = tempo.seconds(atBeat: change.beat)
+            if time >= seconds { break }
+            markers.append((time, change.beat))
+        }
+        markers.append((seconds, tempo.beat(atSeconds: seconds)))
+        let warpMarkers = markers.enumerated().map { index, marker in
+            "<WarpMarker Id=\"\(index)\" SecTime=\"\(LiveNumber.format(marker.sec))\" BeatTime=\"\(LiveNumber.format(marker.beat))\" />"
+        }.joined()
         let modified = (try? FileManager.default.attributesOfItem(atPath: source.fileURL.path)[.modificationDate] as? Date)
             .map { Int($0.timeIntervalSince1970) } ?? Int(Date().timeIntervalSince1970)
         return """
@@ -315,7 +364,7 @@ public final class LiveSetBuilder {
         <Sync Value="true" /><HiQ Value="true" /><Fade Value="true" />
         <Fades><FadeInLength Value="0" /><FadeOutLength Value="0" /><ClipFadesAreInitialized Value="true" /><CrossfadeInState Value="0" /><FadeInCurveSkew Value="0" /><FadeInCurveSlope Value="0" /><FadeOutCurveSkew Value="0" /><FadeOutCurveSlope Value="0" /><IsDefaultFadeIn Value="true" /><IsDefaultFadeOut Value="true" /></Fades>
         <PitchCoarse Value="0" /><PitchFine Value="0" /><SampleVolume Value="1" />
-        <WarpMarkers><WarpMarker Id="0" SecTime="0" BeatTime="0" /><WarpMarker Id="1" SecTime="\(LiveNumber.format(seconds))" BeatTime="\(beats)" /></WarpMarkers>
+        <WarpMarkers>\(warpMarkers)</WarpMarkers>
         <SavedWarpMarkersForStretched />
         <MarkersGenerated Value="false" />
         <IsSongTempoLeader Value="false" />

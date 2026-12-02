@@ -142,3 +142,30 @@ final class SunoLayoutTests: XCTestCase {
         XCTAssertEqual(suno.bpmSource, "MIDI tempo map (average)")
     }
 }
+
+final class GridTests: XCTestCase {
+    func testBeatAtSecondsInvertsSeconds() {
+        let map = TempoMap([MIDITempoEvent(beat: 0, bpm: 120), MIDITempoEvent(beat: 2, bpm: 60), MIDITempoEvent(beat: 3, bpm: 90)])
+        for beat in [0, 0.5, 2, 2.5, 3, 7.25] {
+            XCTAssertEqual(map.beat(atSeconds: map.seconds(atBeat: beat)), beat, accuracy: 1e-9)
+        }
+        XCTAssertEqual(map.changes.count, 3)
+        XCTAssertEqual(TempoMap([MIDITempoEvent(beat: 0, bpm: 100), MIDITempoEvent(beat: 4, bpm: 100)]).changes.count, 1)
+    }
+
+    func testSnapMovesOnlyNearbyNotes() {
+        let notes = [
+            MIDINote(key: 60, velocity: 100, startBeat: 7.977, durationBeats: 0.48),  // near 8 → snaps, ends near 8.5
+            MIDINote(key: 62, velocity: 100, startBeat: 1.333, durationBeats: 0.333), // triplet → stays
+            MIDINote(key: 64, velocity: 100, startBeat: 3.01, durationBeats: 0.05),   // short: keeps its length
+        ]
+        let (snapped, onGrid) = MIDIQuantizer.snap(notes)
+        XCTAssertEqual(onGrid, 2)
+        let byKey = Dictionary(uniqueKeysWithValues: snapped.map { ($0.key, $0) })
+        XCTAssertEqual(byKey[60]?.startBeat, 8)
+        XCTAssertEqual(byKey[60]!.durationBeats, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(byKey[62]?.startBeat, 1.333)
+        XCTAssertEqual(byKey[64]?.startBeat, 3)
+        XCTAssertEqual(byKey[64]!.durationBeats, 0.0625, accuracy: 1e-9)
+    }
+}

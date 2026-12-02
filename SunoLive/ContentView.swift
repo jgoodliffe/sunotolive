@@ -66,7 +66,22 @@ struct ContentView: View {
                     TextField("", text: $model.bpmText)
                         .frame(width: 80)
                         .gridColumnAlignment(.leading)
-                    Text(model.bpmHint).foregroundStyle(.secondary).font(.callout)
+                        .disabled(model.followsTempoMap)
+                    Text(model.followsTempoMap ? "follows Suno's tempo map instead" : model.bpmHint)
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                GridRow(alignment: .top) {
+                    Text("Timing")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(isOn: $model.followTempoMap) {
+                            Text("Follow Suno's tempo map with tempo automation")
+                            + Text(model.tempoMapDescription.map { " (\($0))" } ?? " (no tempo changes in these files)")
+                                .foregroundStyle(.secondary)
+                        }
+                        .disabled(model.suno.tempoMap == nil)
+                        Toggle("Snap MIDI notes that are close to the 1/16 grid", isOn: $model.snapMIDI)
+                    }
+                    .gridCellColumns(2)
                 }
                 GridRow {
                     Text("Save to")

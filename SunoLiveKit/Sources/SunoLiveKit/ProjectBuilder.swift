@@ -30,6 +30,12 @@ public struct BuildOptions {
     public var muteMixdown = true
     public var armMIDITracks = false
 
+    // Timing.
+    /// Follow the import's tempo map with tempo automation (when it has one), instead of `bpm`.
+    public var followTempoMap = true
+    /// Snap MIDI notes that sit close to a 1/16 line onto it.
+    public var snapMIDI = true
+
     /// Per-MIDI-part overrides, keyed by `MIDIPart.id`.
     public var soundChoices: [UUID: SoundChoice] = [:]
 
@@ -119,6 +125,17 @@ public enum ProjectBuilder {
         let samplesFolder = projectFolder.appendingPathComponent("Samples/Imported", isDirectory: true)
         try fileManager.createDirectory(at: samplesFolder, withIntermediateDirectories: true)
 
+        // The project's beat grid: Suno's tempo map, or one constant tempo.
+        let grid: TempoMap
+        if options.followTempoMap, let map = suno.tempoMap {
+            grid = map
+            let range = map.bpmRange
+            log(String(format: "TEMPO follows Suno's tempo map: %d changes, %.1f–%.1f BPM", map.changes.count, range.lowerBound, range.upperBound))
+        } else {
+            grid = .constant(options.bpm)
+            log("TEMPO \(LiveNumber.format(options.bpm)) BPM")
+        }
+
         var plans: [TrackPlan] = []
 
         // Audio stems (mixdown first).
@@ -159,20 +176,28 @@ public enum ProjectBuilder {
             }
             for part in suno.midiParts {
                 let sound = resolveSound(for: part, options: options)
+                var notes = part.notes(on: grid)
+                var snapNote = ""
+                if options.snapMIDI {
+                    let snapped = MIDIQuantizer.snap(notes)
+                    notes = snapped.notes
+                    let percent = notes.isEmpty ? 0 : Int((Double(snapped.onGrid) / Double(notes.count) * 100).rounded())
+                    snapNote = ", \(percent)% on the 1/16 grid"
+                }
                 var plan = TrackPlan(
                     name: part.name, color: part.category.liveColorIndex,
-                    content: .midi(MIDIClipSource(name: part.name, notes: part.notes(atBPM: options.bpm))), parent: parent
+                    content: .midi(MIDIClipSource(name: part.name, notes: notes)), parent: parent
                 )
                 plan.devices = sound.devices
                 plan.volume = sound.volume
                 plan.pan = sound.pan
                 plan.armed = options.armMIDITracks
                 plans.append(plan)
-                log("MIDI  \(part.name) (\(part.notes.count) notes) -> \(sound.summary)")
+                log("MIDI  \(part.name) (\(notes.count) notes\(snapNote)) -> \(sound.summary)")
             }
         }
 
-        try builder.build(plans, bpm: options.bpm, timeSignature: options.timeSignature)
+        try builder.build(plans, tempo: grid, timeSignature: options.timeSignature)
         let setURL = projectFolder.appendingPathComponent("\(song).als")
         try builder.set.write(to: setURL)
         log("Done. Open the .als inside the project folder.")

@@ -83,6 +83,31 @@ public struct TempoMap: Equatable, Sendable {
         return seconds
     }
 
+    /// Inverse of `seconds(atBeat:)`. Past the last change, the last tempo carries on.
+    public func beat(atSeconds target: Double) -> Double {
+        var elapsed = 0.0
+        for (index, event) in events.enumerated() {
+            let secondsPerBeat = 60 / event.bpm
+            if index + 1 < events.count {
+                let segment = (events[index + 1].beat - event.beat) * secondsPerBeat
+                if target < elapsed + segment { return event.beat + (target - elapsed) / secondsPerBeat }
+                elapsed += segment
+            } else {
+                return event.beat + (target - elapsed) / secondsPerBeat
+            }
+        }
+        return 0
+    }
+
+    /// Tempo changes only: consecutive events with the same tempo are dropped.
+    public var changes: [MIDITempoEvent] {
+        var result: [MIDITempoEvent] = []
+        for event in events where result.last.map({ abs($0.bpm - event.bpm) > 1e-9 }) ?? true {
+            result.append(event)
+        }
+        return result
+    }
+
     /// The single tempo that covers `beats` beats in the same time as this map does.
     public func averageBPM(over beats: Double) -> Double {
         let time = seconds(atBeat: beats)
@@ -315,5 +340,32 @@ private struct ByteReader {
         guard count >= 0, position + count <= end else { throw MIDIParseError.truncated }
         defer { position += count }
         return Array(bytes[position..<(position + count)])
+    }
+}
+
+/// Snaps notes that already sit close to a grid line onto it, leaving the rest (triplets, swing,
+/// deliberate pushes) where they are.
+public enum MIDIQuantizer {
+    /// - Parameters:
+    ///   - grid: grid size in beats (0.25 = 1/16 notes).
+    ///   - tolerance: how far off a line a note may be and still snap, in beats.
+    /// - Returns: the notes (same-pitch notes that land together are merged), and how many of them start on the grid.
+    public static func snap(_ notes: [MIDINote], grid: Double = 0.25, tolerance: Double = 0.0625) -> (notes: [MIDINote], onGrid: Int) {
+        func snapped(_ beat: Double) -> Double? {
+            let line = (beat / grid).rounded() * grid
+            return abs(line - beat) <= tolerance ? line : nil
+        }
+        let result = notes.map { note -> MIDINote in
+            var copy = note
+            let start = snapped(note.startBeat) ?? note.startBeat
+            let end = snapped(note.endBeat) ?? note.endBeat
+            copy.startBeat = max(0, start)
+            // A note too short to reach the next line keeps its own length.
+            copy.durationBeats = end - copy.startBeat >= grid / 2 ? end - copy.startBeat : max(note.durationBeats, grid / 4)
+            return copy
+        }
+        let merged = SunoImporter.removeOverlaps(result)
+        let onGrid = merged.filter { abs($0.startBeat / grid - ($0.startBeat / grid).rounded()) < 1e-9 }.count
+        return (merged, onGrid)
     }
 }
