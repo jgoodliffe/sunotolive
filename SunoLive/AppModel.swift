@@ -72,7 +72,7 @@ final class AppModel {
         let defaults = UserDefaults.standard
         defaults.register(defaults: [Keys.useGroups: true, Keys.muteMixdown: true, Keys.armMIDITracks: false, Keys.openInLive: false])
         saveFolder = defaults.string(forKey: Keys.saveFolder).map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Ableton Projects", isDirectory: true)
+            ?? ProjectLocation.defaultSaveFolder
         useGroups = defaults.bool(forKey: Keys.useGroups)
         muteMixdown = defaults.bool(forKey: Keys.muteMixdown)
         armMIDITracks = defaults.bool(forKey: Keys.armMIDITracks)
@@ -110,6 +110,14 @@ final class AppModel {
         if ableton == nil && template == nil { return "Choose your Ableton Live app in Project settings" }
         if bpm == nil && !followsTempoMap { return "Enter a tempo between 20 and 999 BPM" }
         return nil
+    }
+
+    /// Set when the save folder is one macOS guards (Documents, Desktop, iCloud…), where Live can open
+    /// the set but may not be allowed to read its samples.
+    var saveFolderWarning: String? {
+        guard let place = ProjectLocation.protectedFolderName(for: saveFolder) else { return nil }
+        return "Live needs access to your \(place) folder to read the samples saved here, or the clips open offline. "
+            + "Allow it in System Settings › Privacy & Security › Files & Folders, or save to ~/Music/Ableton."
     }
 
     var visibleStems: [AudioStem] { suno.stems }
@@ -293,6 +301,7 @@ final class AppModel {
         append(followsTempoMap
             ? "Building “\(songName)”, following Suno's tempo map…"
             : "Building “\(songName)” at \(Self.format(options.bpm)) BPM…")
+        if let warning = saveFolderWarning { append("Note: \(warning)") }
 
         Task {
             let (result, lines) = await Task.detached(priority: .userInitiated) { () -> (Result<BuildResult, Error>, [String]) in
@@ -345,7 +354,7 @@ final class AppModel {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    /// `~/Documents/Ableton Projects` rather than the full path.
+    /// `~/Music/Ableton` rather than the full path.
     static func abbreviated(_ url: URL) -> String {
         (url.path as NSString).abbreviatingWithTildeInPath
     }

@@ -22,7 +22,8 @@ A macOS app that turns a Suno export into a ready-to-open Ableton Live project. 
   - The builder gives the copies fresh internal IDs and sets the tempo and time signature.
   - It adds groups, routes tracks into them, and writes audio clips (warped at the song tempo) and MIDI clips.
 - `LiveTemplate`: reads one of your own sets. It splits each track's devices into the sound (MIDI effects plus the instrument) and the effects after it, then matches tracks to Suno parts by name and instrument type.
-- `AbletonInstall`: finds installed copies of Live. Each has an empty `DefaultLiveSet.als` to start from and a Core Library of instrument presets, used as default sounds.
+- `AbletonInstall`: finds installed copies of Live. Each has an empty `DefaultLiveSet.als` to start from and a Core Library of instrument presets, used as default sounds. Live 12 keeps these under `Core Library/Racks`; Live 13 moved them to `Core Library/Presets` (with retired folders such as Winds under `Presets/Legacy`). Both layouts are searched.
+- `ProjectLocation`: the default save folder (`~/Music/Ableton`) and a check for folders macOS protects (see "Known gaps").
 - `ProjectBuilder`: runs the whole build. It creates the project folder, copies samples into `Samples/Imported`, picks a sound for each MIDI part, and writes the `.als`.
 
 ## How a build works
@@ -84,7 +85,9 @@ Leave off `--publish` to build the zip without uploading. With `--publish`, the 
 
 ## Known gaps / next steps
 
-- **Checked in Live 12.1 (built from Live's default set):** a generated set opens and its audio clips play. Live's `Log.txt` can still log "The file … could not be opened" for each sample; that happens with ordinary sets too and doesn't mean the clips are offline.
+- **Checked in Live 12.1 and 13 beta (built from Live's default set):** a generated set opens and its audio clips play.
+- **Save somewhere Live can read.** macOS protects Desktop, Documents, Downloads, iCloud Drive and cloud-storage folders such as Dropbox. Opening the set from the app gives Live that one `.als`, but not the samples beside it. If Live doesn't have "Files and Folders" access to that location, the clips open offline and Live's `Log.txt` says "The file … could not be opened" for each sample. Projects now go to `~/Music/Ableton` by default, and the app warns when the chosen folder is a protected one.
+- **Re-downloaded files keep working.** Browser copy suffixes such as `Song (1).wav` or `Song MIDI (1)-1` are ignored when naming tracks and finding the mixdown.
 - **Tested against one real Suno download** ("Rising Light": WAV mixdown, numbered MP3 stems, per-stem MIDI). Other exports may name things differently. Try one with `SUNOLIVE_INPUTS` (see Develop).
 - **Template effects reach MIDI tracks only.** Audio stems don't get effects from template audio tracks yet.
 - **Tempo-map sets carry hundreds of tempo steps.** Following Suno's map means one automation step per tempo change (507 on "Rising Light"), and 1/16 snapping can't place notes Suno transcribed loosely, such as FX.
