@@ -327,6 +327,8 @@ public final class LiveSetBuilder {
         let warpMarkers = markers.enumerated().map { index, marker in
             "<WarpMarker Id=\"\(index)\" SecTime=\"\(LiveNumber.format(marker.sec))\" BeatTime=\"\(LiveNumber.format(marker.beat))\" />"
         }.joined()
+        // Live checks this against the file and shows the clip offline if it doesn't match.
+        let crc = SampleCRC.crc(ofFileAt: source.fileURL) ?? 0
         let modified = (try? FileManager.default.attributesOfItem(atPath: source.fileURL.path)[.modificationDate] as? Date)
             .map { Int($0.timeIntervalSince1970) } ?? Int(Date().timeIntervalSince1970)
         return """
@@ -349,7 +351,7 @@ public final class LiveSetBuilder {
         <IsWarped Value="true" /><TakeId Value="1" /><IsInKey Value="true" />
         <ScaleInformation><Root Value="0" /><Name Value="0" /></ScaleInformation>
         <SampleRef>
-        <FileRef><RelativePathType Value="3" /><RelativePath Value="\(source.relativePath.xmlEscaped)" /><Path Value="\(source.fileURL.path.xmlEscaped)" /><Type Value="2" /><LivePackName Value="" /><LivePackId Value="" /><OriginalFileSize Value="\(source.fileSize)" /><OriginalCrc Value="0" /></FileRef>
+        <FileRef><RelativePathType Value="3" /><RelativePath Value="\(source.relativePath.xmlEscaped)" /><Path Value="\(source.fileURL.path.xmlEscaped)" /><Type Value="2" /><LivePackName Value="" /><LivePackId Value="" /><OriginalFileSize Value="\(source.fileSize)" /><OriginalCrc Value="\(crc)" /></FileRef>
         <LastModDate Value="\(modified)" />
         <SourceContext />
         <SampleUsageHint Value="0" />

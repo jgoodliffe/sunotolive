@@ -22,6 +22,43 @@ public struct AbletonInstall: Identifiable, Hashable, Sendable {
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// The sets to build a project from when there's no template: an empty base set, then sets to borrow
+    /// track types from that the base doesn't have (MIDI tracks, group tracks).
+    ///
+    /// Every set shares the Core Library presets' file format. `DefaultLiveSet.als` is older than the
+    /// presets that ship beside it (Live 13 still ships a Live 12.1 one), and Live reads a whole set as
+    /// the version in its header. A Live 13 rack pasted into a Live 12.1 set gets "upgraded" a second
+    /// time on load and its instruments don't work. When the default set doesn't match, the base is
+    /// Live's own empty 8-track template instead, which is saved in the presets' format.
+    public func buildSets() -> (base: URL, prototypes: [URL]) {
+        let candidates = [defaultLiveSet] + [
+            "Templates/8-Track Template.als",
+            "Templates/Quick Start Beat.als",
+            "Templates/Quick Start Song.als",
+            "Templates/Podcast & Radio.als",
+            "Lessons/Sets/Live 11 Suite Empty.als",
+        ].map { coreLibrary.appendingPathComponent($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard let format = presetFormat else {
+            return (defaultLiveSet, groupTrackSources)
+        }
+        let matching = candidates.filter { LiveFileFormat.minorVersion(of: $0) == format }
+        guard let base = matching.first else {
+            return (defaultLiveSet, groupTrackSources)
+        }
+        return (base, Array(matching.dropFirst()))
+    }
+
+    /// The file format of this install's Core Library presets, e.g. "13.0_13013".
+    public var presetFormat: String? {
+        for category in [InstrumentCategory.piano, .bass, .drums] {
+            if let preset = defaultPreset(for: category), let format = LiveFileFormat.minorVersion(of: preset) {
+                return format
+            }
+        }
+        return nil
+    }
+
     public init?(appURL: URL) {
         let defaultSet = appURL.appendingPathComponent("Contents/App-Resources/Builtin/Templates/DefaultLiveSet.als")
         guard FileManager.default.fileExists(atPath: defaultSet.path) else { return nil }
