@@ -84,6 +84,35 @@ final class EndToEndTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(suno.midiParts.first { $0.name == "Drum Kit" }).isDrums)
     }
 
+    /// v0.4.0 built every set on DefaultLiveSet.als (12.0_12117) and borrowed its group track from Live 12.4's
+    /// templates (12.0_12402), whose group tracks have freeze slots. Live 12 refused the result as corrupt.
+    func testGroupBorrowedIntoAnOlderSetHasNoFreezeSlots() throws {
+        var checked = 0
+        for install in AbletonInstall.installed() {
+            let base = try LiveSet(url: install.defaultLiveSet)
+            let format = try XCTUnwrap(base.root.attribute(forName: "MinorVersion")?.stringValue)
+            guard !LiveFileFormat.groupTracksHaveFreezeSlots(format),
+                  !base.tracks.contains(where: { $0.name == "GroupTrack" }) else { continue }
+            let sources = try install.groupTrackSources.map { try LiveSet(url: $0) }
+            let donorSlots = sources.flatMap(\.tracks).first { $0.name == "GroupTrack" }?
+                .at("DeviceChain/FreezeSequencer/ClipSlotList")?.childElements().count ?? 0
+            XCTAssertGreaterThan(donorSlots, 0, "\(install.displayName): the donor group should have freeze slots")
+
+            let builder = LiveSetBuilder(base: base, prototypeSources: sources)
+            try builder.build([
+                TrackPlan(name: "MIDI", color: 1, content: .group),
+                TrackPlan(name: "Keys", color: 2, content: .midi(MIDIClipSource(name: "Keys", notes: [])), parent: 0),
+            ], bpm: 120)
+
+            let group = try XCTUnwrap(builder.set.regularTracks.first { $0.name == "GroupTrack" })
+            XCTAssertEqual(group.at("DeviceChain/FreezeSequencer/ClipSlotList")?.childElements().count, 0, install.displayName)
+            XCTAssertNotNil(group.at("DeviceChain/FreezeSequencer/ClipSlotList"), install.displayName)
+            try assertStructurallyValid(builder.set)
+            checked += 1
+        }
+        if checked == 0 { throw XCTSkip("No Live install with an older DefaultLiveSet.als to borrow a group into") }
+    }
+
     func testBuildsAValidLiveSet() throws {
         let inputs = try TestFiles.makeSunoExport(in: root)
         let suno = try SunoImporter.load(inputs, workDirectory: root.appendingPathComponent("work"))
@@ -286,6 +315,15 @@ final class EndToEndTests: XCTestCase {
         let kinds = set.tracks.map { $0.name ?? "" }
         if let firstReturn = kinds.firstIndex(of: "ReturnTrack") {
             XCTAssertFalse(kinds[firstReturn...].contains { $0 != "ReturnTrack" }, file: file, line: line)
+        }
+
+        // 5. Group tracks have freeze slots only in formats that allow them; Live 12.1 calls the set corrupt.
+        let format = set.root.attribute(forName: "MinorVersion")?.stringValue
+        if !LiveFileFormat.groupTracksHaveFreezeSlots(format) {
+            for group in set.tracks.filter({ $0.name == "GroupTrack" }) {
+                let slots = group.at("DeviceChain/FreezeSequencer/ClipSlotList")?.childElements().count ?? 0
+                XCTAssertEqual(slots, 0, "\(LiveSet.trackName(group)) has freeze slots in a \(format ?? "?") set", file: file, line: line)
+            }
         }
     }
 }

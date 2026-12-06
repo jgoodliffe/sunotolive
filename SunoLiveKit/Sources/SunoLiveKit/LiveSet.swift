@@ -348,4 +348,20 @@ public enum LiveFileFormat {
         guard let range = head.range(of: #"MinorVersion="([^"]+)""#, options: .regularExpression) else { return nil }
         return String(head[range].dropFirst("MinorVersion=\"".count).dropLast())
     }
+
+    /// The build number at the end of a `MinorVersion`, e.g. 12117 for "12.0_12117".
+    public static func build(of minorVersion: String) -> Int? {
+        minorVersion.split(separator: "_").last.flatMap { Int($0) }
+    }
+
+    /// The oldest format known to give group tracks freeze clip slots. Live's 12.4 templates (12.0_12402)
+    /// have one per scene; a 12.1 set (12.0_12117) must have none, or Live calls it corrupt: "List of
+    /// group track freeze sequencer slots not empty".
+    static let firstBuildWithGroupFreezeSlots = 12402
+
+    /// Whether a group track in a set of this format keeps freeze clip slots. Unknown formats keep them.
+    public static func groupTracksHaveFreezeSlots(_ minorVersion: String?) -> Bool {
+        guard let minorVersion, let build = build(of: minorVersion) else { return true }
+        return build >= firstBuildWithGroupFreezeSlots
+    }
 }

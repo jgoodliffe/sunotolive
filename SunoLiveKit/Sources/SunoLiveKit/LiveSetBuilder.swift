@@ -185,6 +185,12 @@ public final class LiveSetBuilder {
                 Self.resize(track.at("DeviceChain/FreezeSequencer/ClipSlotList"), child: "ClipSlot", to: sceneCount)
                 Self.resize(track.firstChild("Slots"), child: "GroupTrackSlot", to: sceneCount)
             }
+            // A group borrowed from a newer set (a user template or DefaultLiveSet with Live 12.4's
+            // templates) brings freeze slots the base set's format doesn't allow on group tracks.
+            if kind == "GroupTrack",
+               !LiveFileFormat.groupTracksHaveFreezeSlots(set.root.attribute(forName: "MinorVersion")?.stringValue) {
+                track.at("DeviceChain/FreezeSequencer/ClipSlotList")?.removeAllChildren()
+            }
             return track
         }
         throw LiveSetError.missingPrototype(kind)

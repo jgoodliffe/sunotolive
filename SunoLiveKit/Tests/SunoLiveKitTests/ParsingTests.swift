@@ -207,3 +207,15 @@ final class SampleCRCTests: XCTestCase {
         XCTAssertNil(SampleCRC.crc(ofFileAt: dir.appendingPathComponent("missing.wav")))
     }
 }
+
+final class LiveFileFormatTests: XCTestCase {
+    func testGroupFreezeSlotsDependOnFormat() {
+        XCTAssertEqual(LiveFileFormat.build(of: "12.0_12117"), 12117)
+        XCTAssertFalse(LiveFileFormat.groupTracksHaveFreezeSlots("12.0_12117"))
+        XCTAssertFalse(LiveFileFormat.groupTracksHaveFreezeSlots("11.0_11300"))
+        XCTAssertTrue(LiveFileFormat.groupTracksHaveFreezeSlots("12.0_12402"))
+        XCTAssertTrue(LiveFileFormat.groupTracksHaveFreezeSlots("13.0_13013"))
+        XCTAssertTrue(LiveFileFormat.groupTracksHaveFreezeSlots(nil))
+        XCTAssertTrue(LiveFileFormat.groupTracksHaveFreezeSlots("garbage"))
+    }
+}
